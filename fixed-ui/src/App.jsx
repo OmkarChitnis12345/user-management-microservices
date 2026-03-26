@@ -1,25 +1,52 @@
 import { useState, useMemo } from "react";
 import UserForm from "./components/UserForm";
 import UserTable from "./components/UserTable";
+import OrderForm from "./components/OrderForm";
+import OrderTable from "./components/OrderTable";
 import Modal from "./components/Modal";
 import ConfirmDialog from "./components/ConfirmDialog";
 import { ToastContainer, useToast } from "./components/Toast";
 import { useUsers } from "./hooks/useUsers";
+import { useOrders } from "./hooks/useOrders";
 import styles from "./App.module.css";
 
 export default function App() {
   const { users, loading, createUser, updateUser, deleteUser } = useUsers();
+  const {
+    orders,
+    loading: ordersLoading,
+    createOrder,
+    updateOrder,
+    deleteOrder,
+  } = useOrders();
   const { toasts, addToast } = useToast();
 
+  const [activePage, setActivePage] = useState("users");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [deletingUser, setDeletingUser] = useState(null);
+  const [editingOrder, setEditingOrder] = useState(null);
+  const [deletingOrder, setDeletingOrder] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("All");
   const [filterRole, setFilterRole] = useState("All");
 
   const filtered = useMemo(() => {
+    if (activePage === "orders") {
+      return orders.filter((o) => {
+        const q = search.toLowerCase();
+        const userName = users.find((u) => u.id === o.userId);
+        const matchSearch =
+          !q ||
+          o.orderNumber.toLowerCase().includes(q) ||
+          o.productName.toLowerCase().includes(q) ||
+          `${userName?.firstName ?? ""} ${userName?.lastName ?? ""}`.toLowerCase().includes(q);
+        const matchStatus = filterStatus === "All" || o.status === filterStatus;
+        return matchSearch && matchStatus;
+      });
+    }
+
     return users.filter((u) => {
       const q = search.toLowerCase();
       const matchSearch =
@@ -31,14 +58,14 @@ export default function App() {
       const matchRole = filterRole === "All" || u.role === filterRole;
       return matchSearch && matchStatus && matchRole;
     });
-  }, [users, search, filterStatus, filterRole]);
+  }, [activePage, users, orders, search, filterStatus, filterRole]);
 
   const stats = useMemo(() => ({
-    total: users.length,
-    active: users.filter((u) => u.status === "Active").length,
-    admins: users.filter((u) => u.role === "Admin").length,
-    departments: new Set(users.map((u) => u.department).filter(Boolean)).size,
-  }), [users]);
+    totalUsers: users.length,
+    activeUsers: users.filter((u) => u.status === "Active").length,
+    totalOrders: orders.length,
+    orderValue: orders.reduce((sum, o) => sum + Number(o.totalAmount ?? 0), 0),
+  }), [users, orders]);
 
   const handleCreate = async (data) => {
     setActionLoading(true);
@@ -79,6 +106,45 @@ export default function App() {
     }
   };
 
+  const handleCreateOrder = async (data) => {
+    setActionLoading(true);
+    try {
+      await createOrder(data);
+      setShowCreateModal(false);
+      addToast("Order created successfully!");
+    } catch (e) {
+      addToast(e.message, "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleEditOrder = async (data) => {
+    setActionLoading(true);
+    try {
+      await updateOrder(editingOrder.id, data);
+      setEditingOrder(null);
+      addToast("Order updated successfully!");
+    } catch (e) {
+      addToast(e.message, "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDeleteOrder = async () => {
+    setActionLoading(true);
+    try {
+      await deleteOrder(deletingOrder.id);
+      addToast(`Order ${deletingOrder.orderNumber} deleted.`, "info");
+      setDeletingOrder(null);
+    } catch (e) {
+      addToast(e.message, "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   return (
     <div className={styles.app}>
       <header className={styles.header}>
@@ -91,15 +157,29 @@ export default function App() {
             </div>
           </div>
           <div className={styles.headerRight}>
+            <div className={styles.filters}>
+              <button
+                className={styles.filterSelect}
+                onClick={() => setActivePage("users")}
+              >
+                Users
+              </button>
+              <button
+                className={styles.filterSelect}
+                onClick={() => setActivePage("orders")}
+              >
+                Orders
+              </button>
+            </div>
             <span className={styles.apiTag}>
               <span className={styles.apiDot} style={{ background: "#22c55e" }} />
-              .NET API Connected
+              Microservices Connected
             </span>
             <button
               className={styles.createBtn}
               onClick={() => setShowCreateModal(true)}
             >
-              <span>＋</span> New User
+              <span>＋</span> {activePage === "users" ? "New User" : "New Order"}
             </button>
           </div>
         </div>
@@ -108,10 +188,10 @@ export default function App() {
       <main className={styles.main}>
         <div className={styles.statsGrid}>
           {[
-            { label: "Total Users", value: stats.total, icon: "👥" },
-            { label: "Active", value: stats.active, icon: "✅" },
-            { label: "Admins", value: stats.admins, icon: "🔑" },
-            { label: "Departments", value: stats.departments, icon: "🏢" },
+            { label: "Total Users", value: stats.totalUsers, icon: "👥" },
+            { label: "Active Users", value: stats.activeUsers, icon: "✅" },
+            { label: "Total Orders", value: stats.totalOrders, icon: "📦" },
+            { label: "Order Value", value: `$${stats.orderValue.toFixed(0)}`, icon: "💰" },
           ].map((s) => (
             <div key={s.label} className={styles.statCard}>
               <span className={styles.statIcon}>{s.icon}</span>
@@ -142,19 +222,24 @@ export default function App() {
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value)}
             >
-              {["All", "Active", "Inactive"].map((s) => (
+              {(activePage === "users"
+                ? ["All", "Active", "Inactive"]
+                : ["All", "Created", "Processing", "Shipped", "Delivered", "Cancelled"]
+              ).map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
-            <select
-              className={styles.filterSelect}
-              value={filterRole}
-              onChange={(e) => setFilterRole(e.target.value)}
-            >
-              {["All", "Admin", "Manager", "User", "Viewer"].map((r) => (
-                <option key={r}>{r}</option>
-              ))}
-            </select>
+            {activePage === "users" && (
+              <select
+                className={styles.filterSelect}
+                value={filterRole}
+                onChange={(e) => setFilterRole(e.target.value)}
+              >
+                {["All", "Admin", "Manager", "User", "Viewer"].map((r) => (
+                  <option key={r}>{r}</option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
@@ -165,20 +250,39 @@ export default function App() {
           </span>
         </div>
 
-        <UserTable
-          users={filtered}
-          loading={loading}
-          onEdit={setEditingUser}
-          onDelete={setDeletingUser}
-        />
+        {activePage === "users" ? (
+          <UserTable
+            users={filtered}
+            loading={loading}
+            onEdit={setEditingUser}
+            onDelete={setDeletingUser}
+          />
+        ) : (
+          <OrderTable
+            orders={filtered}
+            users={users}
+            loading={ordersLoading}
+            onEdit={setEditingOrder}
+            onDelete={setDeletingOrder}
+          />
+        )}
       </main>
 
       <Modal open={showCreateModal} onClose={() => setShowCreateModal(false)}>
-        <UserForm
-          onSubmit={handleCreate}
-          onCancel={() => setShowCreateModal(false)}
-          loading={actionLoading}
-        />
+        {activePage === "users" ? (
+          <UserForm
+            onSubmit={handleCreate}
+            onCancel={() => setShowCreateModal(false)}
+            loading={actionLoading}
+          />
+        ) : (
+          <OrderForm
+            users={users}
+            onSubmit={handleCreateOrder}
+            onCancel={() => setShowCreateModal(false)}
+            loading={actionLoading}
+          />
+        )}
       </Modal>
 
       <Modal open={!!editingUser} onClose={() => setEditingUser(null)}>
@@ -196,6 +300,27 @@ export default function App() {
           onConfirm={handleDelete}
           onCancel={() => setDeletingUser(null)}
           loading={actionLoading}
+        />
+      </Modal>
+
+      <Modal open={!!editingOrder} onClose={() => setEditingOrder(null)}>
+        <OrderForm
+          users={users}
+          initialData={editingOrder}
+          onSubmit={handleEditOrder}
+          onCancel={() => setEditingOrder(null)}
+          loading={actionLoading}
+        />
+      </Modal>
+
+      <Modal open={!!deletingOrder} onClose={() => setDeletingOrder(null)}>
+        <ConfirmDialog
+          onConfirm={handleDeleteOrder}
+          onCancel={() => setDeletingOrder(null)}
+          loading={actionLoading}
+          title="Delete Order?"
+          confirmLabel="Delete Order"
+          message={`Are you sure you want to delete order ${deletingOrder?.orderNumber}?`}
         />
       </Modal>
 
